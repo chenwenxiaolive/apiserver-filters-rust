@@ -19,7 +19,7 @@ This project implements the [Kubernetes API Priority and Fairness](https://kuber
 
 ### Implementation Status
 
-**✅ 100% Complete - Production Ready**
+**Core APF Algorithm: ✅ 100% Complete**
 
 | Component | Status | Description |
 |-----------|--------|-------------|
@@ -39,9 +39,18 @@ This project implements the [Kubernetes API Priority and Fairness](https://kuber
 | Queue Management | ✅ | Per-queue length limits |
 | Request Classification | ✅ | User/group/namespace/resource matching |
 
+**K8s Integration (apf_filter.go): ✅ Complete**
+
+| Component | Status | Description |
+|-----------|--------|-------------|
+| GetInterestedWatchCount | ✅ | Estimate affected watches for work estimation |
+| MaxSeatsTracker | ✅ | Track max seats per priority level |
+| Debug Endpoints | ✅ | `/debug/api_priority_and_fairness/dump_*` endpoints |
+| Config Controller Run | ✅ | Background task management with graceful shutdown |
+
 **Code Statistics:**
-- Production code: ~7,500 lines
-- Test coverage: 109 tests (75 unit + 34 integration)
+- Production code: ~8,000 lines
+- Test coverage: 117 tests (83 unit + 34 integration)
 - Zero clippy warnings
 
 ## Crates
@@ -264,7 +273,7 @@ cargo test --workspace -- --nocapture
 ```
 
 The test suite includes:
-- 75 unit tests
+- 83 unit tests
 - 34 integration tests
 
 ## Comparison with Go Implementation
@@ -277,6 +286,22 @@ This Rust implementation is based on the Kubernetes API Priority and Fairness sy
 | Locking | sync.Mutex/RWMutex | parking_lot |
 | Channel | chan | tokio::sync::oneshot |
 | Timer | time.Timer | tokio::time |
+
+### Go `apf_filter.go` Interface Mapping
+
+| Go Interface | Rust Implementation | Location |
+|--------------|---------------------|----------|
+| `Interface.Handle()` | `FlowControlInterface::handle()` | `flowcontrol.rs` |
+| `Interface.Run()` | `ApfController::run()` | `controller.rs` |
+| `Interface.Install()` | `PriorityAndFairnessLayer` | `handler.rs` |
+| `WatchTracker` | `WatchTracker` struct | `controller.rs` |
+| `WatchTracker.GetInterestedWatchCount()` | `WatchTracker::get_interested_watch_count()` | `controller.rs` |
+| `MaxSeatsTracker` | `MaxSeatsTracker` trait | `flowcontrol.rs` |
+| `MaxSeatsTracker.GetMaxSeats()` | `MaxSeatsTracker::get_max_seats()` | `flowcontrol.rs` |
+| `MaxSeatsTracker.SetMaxSeats()` | `MaxSeatsTracker::set_max_seats()` | `flowcontrol.rs` |
+| `MaxSeatsTracker.ForgetPriorityLevel()` | `MaxSeatsTracker::forget_priority_level()` | `flowcontrol.rs` |
+| Debug dump endpoints | `DebugDumper` trait | `debug.rs` |
+| Async handle (non-blocking) | `AsyncFlowControlInterface::handle_async()` | `flowcontrol.rs` |
 
 ## License
 

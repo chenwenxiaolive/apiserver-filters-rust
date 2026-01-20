@@ -207,6 +207,56 @@ pub trait AsyncFlowControlInterface: FlowControlInterface {
     ) -> HandleAsyncResult;
 }
 
+/// MaxSeatsTracker is used to track max seats allocatable per priority level from the work estimator.
+/// Similar to k8s.io/apiserver/pkg/util/flowcontrol.MaxSeatsTracker
+pub trait MaxSeatsTracker: Send + Sync {
+    /// GetMaxSeats returns the maximum seats a request should occupy for a given priority level.
+    fn get_max_seats(&self, priority_level_name: &str) -> u64;
+
+    /// SetMaxSeats configures max seats for a priority level.
+    fn set_max_seats(&self, priority_level_name: &str, max_seats: u64);
+
+    /// ForgetPriorityLevel removes max seats tracking for a priority level.
+    fn forget_priority_level(&self, priority_level_name: &str);
+}
+
+/// Default implementation of MaxSeatsTracker.
+pub struct DefaultMaxSeatsTracker {
+    max_seats: parking_lot::RwLock<HashMap<String, u64>>,
+}
+
+impl DefaultMaxSeatsTracker {
+    /// Creates a new DefaultMaxSeatsTracker.
+    pub fn new() -> Self {
+        Self {
+            max_seats: parking_lot::RwLock::new(HashMap::new()),
+        }
+    }
+}
+
+impl Default for DefaultMaxSeatsTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MaxSeatsTracker for DefaultMaxSeatsTracker {
+    fn get_max_seats(&self, priority_level_name: &str) -> u64 {
+        let max_seats = self.max_seats.read();
+        max_seats.get(priority_level_name).copied().unwrap_or(0)
+    }
+
+    fn set_max_seats(&self, priority_level_name: &str, max_seats: u64) {
+        let mut map = self.max_seats.write();
+        map.insert(priority_level_name.to_string(), max_seats);
+    }
+
+    fn forget_priority_level(&self, priority_level_name: &str) {
+        let mut map = self.max_seats.write();
+        map.remove(priority_level_name);
+    }
+}
+
 /// Tracks dropped requests for computing Retry-After headers.
 pub struct DroppedRequestsTracker {
     /// Map from priority level name to drop history.
@@ -574,5 +624,66 @@ mod tests {
             ..RetryAfterConfig::default()
         };
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn test_max_seats_tracker() {
+        let tracker = DefaultMaxSeatsTracker::new();
+
+        // Initially should return 0
+        assert_eq!(tracker.get_max_seats("pl1"), 0);
+        assert_eq!(tracker.get_max_seats("pl2"), 0);
+
+        // Set max seats
+        tracker.set_max_seats("pl1", 10);
+        tracker.set_max_seats("pl2", 20);
+
+        assert_eq!(tracker.get_max_seats("pl1"), 10);
+        assert_eq!(tracker.get_max_seats("pl2"), 20);
+
+        // Update max seats
+        tracker.set_max_seats("pl1", 15);
+        assert_eq!(tracker.get_max_seats("pl1"), 15);
+
+        // Forget priority level
+        tracker.forget_priority_level("pl1");
+        assert_eq!(tracker.get_max_seats("pl1"), 0);
+        assert_eq!(tracker.get_max_seats("pl2"), 20);
+
+        // Forget non-existent level should not panic
+        tracker.forget_priority_level("pl3");
+    }
+
+    #[test]
+    fn test_max_seats_tracker_concurrent() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let tracker = Arc::new(DefaultMaxSeatsTracker::new());
+        let mut handles = vec![];
+
+        // Spawn writer threads
+        for i in 0..4 {
+            let tracker = Arc::clone(&tracker);
+            handles.push(thread::spawn(move || {
+                for j in 0..100 {
+                    tracker.set_max_seats(&format!("pl{}", i), j as u64);
+                }
+            }));
+        }
+
+        // Spawn reader threads
+        for i in 0..4 {
+            let tracker = Arc::clone(&tracker);
+            handles.push(thread::spawn(move || {
+                for _ in 0..100 {
+                    let _ = tracker.get_max_seats(&format!("pl{}", i));
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
 }

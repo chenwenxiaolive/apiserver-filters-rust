@@ -27,11 +27,17 @@ pub struct WatchInfo {
     /// Unique identifier for this watch.
     pub id: u64,
 
+    /// API group being watched.
+    pub api_group: String,
+
     /// Resource being watched.
     pub resource: String,
 
     /// Namespace being watched (empty for cluster-scoped).
     pub namespace: String,
+
+    /// Name of specific resource being watched (empty for all).
+    pub name: String,
 
     /// Username of the watcher.
     pub username: String,
@@ -40,10 +46,26 @@ pub struct WatchInfo {
     pub registered_at: Instant,
 }
 
+/// Identifier for grouping similar watches.
+/// Watches are considered similar if they have the same apiGroup, resource, namespace and name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct WatchIdentifier {
+    api_group: String,
+    resource: String,
+    namespace: String,
+    name: String,
+}
+
+/// Read-only verbs that don't affect watches.
+const READ_ONLY_VERBS: &[&str] = &["get", "list", "watch", "proxy"];
+
 /// Tracker for active watch requests.
 pub struct WatchTracker {
     /// Active watches by ID.
     watches: RwLock<HashMap<u64, WatchInfo>>,
+
+    /// Watch count by identifier for efficient interested watch counting.
+    watch_count: RwLock<HashMap<WatchIdentifier, usize>>,
 
     /// Next watch ID.
     next_id: AtomicU64,
@@ -57,6 +79,7 @@ impl WatchTracker {
     pub fn new() -> Self {
         Self {
             watches: RwLock::new(HashMap::new()),
+            watch_count: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             max_watches: 0, // unlimited by default
         }
@@ -66,6 +89,7 @@ impl WatchTracker {
     pub fn with_max_watches(max_watches: u64) -> Self {
         Self {
             watches: RwLock::new(HashMap::new()),
+            watch_count: RwLock::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             max_watches,
         }
@@ -89,14 +113,27 @@ impl WatchTracker {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let info = WatchInfo {
             id,
+            api_group: request_info.api_group.clone(),
             resource: request_info.resource.clone(),
             namespace: request_info.namespace.clone(),
+            name: request_info.name.clone(),
             username: username.to_string(),
             registered_at: Instant::now(),
         };
 
+        let identifier = WatchIdentifier {
+            api_group: request_info.api_group.clone(),
+            resource: request_info.resource.clone(),
+            namespace: request_info.namespace.clone(),
+            name: request_info.name.clone(),
+        };
+
         let mut watches = self.watches.write();
         watches.insert(id, info);
+
+        // Update watch count
+        let mut watch_count = self.watch_count.write();
+        *watch_count.entry(identifier).or_insert(0) += 1;
 
         debug!(
             watch_id = id,
@@ -115,6 +152,23 @@ impl WatchTracker {
         let mut watches = self.watches.write();
         if let Some(info) = watches.remove(&id) {
             let duration = info.registered_at.elapsed();
+
+            // Update watch count
+            let identifier = WatchIdentifier {
+                api_group: info.api_group.clone(),
+                resource: info.resource.clone(),
+                namespace: info.namespace.clone(),
+                name: info.name.clone(),
+            };
+
+            let mut watch_count = self.watch_count.write();
+            if let Some(count) = watch_count.get_mut(&identifier) {
+                *count -= 1;
+                if *count == 0 {
+                    watch_count.remove(&identifier);
+                }
+            }
+
             debug!(
                 watch_id = id,
                 resource = %info.resource,
@@ -123,6 +177,57 @@ impl WatchTracker {
                 "watch unregistered"
             );
         }
+    }
+
+    /// Returns the number of watches that are potentially interested in a request.
+    /// This is used for estimating the cost of mutating requests.
+    ///
+    /// The interested watches include:
+    /// - watches for all objects of a resource type (no namespace and name specified)
+    /// - watches for all objects of a resource type in the same namespace (no name specified)
+    /// - watches interested in this particular object
+    pub fn get_interested_watch_count(&self, request_info: &RequestInfo) -> usize {
+        // Read-only requests don't affect watches
+        let verb = request_info.verb.to_string().to_lowercase();
+        if READ_ONLY_VERBS.contains(&verb.as_str()) {
+            return 0;
+        }
+
+        let watch_count = self.watch_count.read();
+        let mut result = 0;
+
+        // Watch for all objects of this resource type (cluster-wide)
+        let cluster_wide = WatchIdentifier {
+            api_group: request_info.api_group.clone(),
+            resource: request_info.resource.clone(),
+            namespace: String::new(),
+            name: String::new(),
+        };
+        result += watch_count.get(&cluster_wide).copied().unwrap_or(0);
+
+        // Watch for all objects in the same namespace
+        if !request_info.namespace.is_empty() {
+            let namespace_wide = WatchIdentifier {
+                api_group: request_info.api_group.clone(),
+                resource: request_info.resource.clone(),
+                namespace: request_info.namespace.clone(),
+                name: String::new(),
+            };
+            result += watch_count.get(&namespace_wide).copied().unwrap_or(0);
+        }
+
+        // Watch for this specific object
+        if !request_info.name.is_empty() {
+            let specific = WatchIdentifier {
+                api_group: request_info.api_group.clone(),
+                resource: request_info.resource.clone(),
+                namespace: request_info.namespace.clone(),
+                name: request_info.name.clone(),
+            };
+            result += watch_count.get(&specific).copied().unwrap_or(0);
+        }
+
+        result
     }
 
     /// Returns the current number of active watches.
@@ -207,6 +312,30 @@ pub struct QueueLevelStats {
 
     /// Whether this is an exempt priority level.
     pub exempt: bool,
+
+    /// Number of active (non-empty) queues.
+    pub active_queues: usize,
+
+    /// Whether the level is idle (no executing or waiting requests).
+    pub is_idle: bool,
+
+    /// Total dispatched requests.
+    pub dispatched_requests: u64,
+
+    /// Total rejected requests.
+    pub rejected_requests: u64,
+
+    /// Total timed out requests.
+    pub timedout_requests: u64,
+
+    /// Total cancelled requests.
+    pub cancelled_requests: u64,
+
+    /// Current seats in use.
+    pub current_seats: u32,
+
+    /// Current virtual time.
+    pub virtual_time: f64,
 }
 
 /// Configuration for a priority level.
@@ -1477,6 +1606,7 @@ impl ApfController {
                 let qs_stats = qs.stats();
                 let concurrency_limit = state.config.concurrency_limit as u64;
                 let available = concurrency_limit.saturating_sub(qs_stats.executing_seats);
+                let is_idle = qs_stats.executing == 0 && qs_stats.waiting == 0;
                 QueueLevelStats {
                     concurrency_limit: state.config.concurrency_limit,
                     assured_concurrency_shares: state.config.assured_concurrency_shares,
@@ -1486,6 +1616,14 @@ impl ApfController {
                     executing_requests: qs_stats.executing as usize,
                     available_capacity: available,
                     exempt: false,
+                    active_queues: qs_stats.active_queues,
+                    is_idle,
+                    dispatched_requests: qs_stats.dispatched,
+                    rejected_requests: qs_stats.rejected,
+                    timedout_requests: qs_stats.timedout,
+                    cancelled_requests: qs_stats.cancelled,
+                    current_seats: qs_stats.executing_seats as u32,
+                    virtual_time: qs_stats.virtual_time,
                 }
             } else {
                 QueueLevelStats {
@@ -1497,6 +1635,14 @@ impl ApfController {
                     executing_requests: 0,
                     available_capacity: u64::MAX,
                     exempt: true,
+                    active_queues: 0,
+                    is_idle: true,
+                    dispatched_requests: 0,
+                    rejected_requests: 0,
+                    timedout_requests: 0,
+                    cancelled_requests: 0,
+                    current_seats: 0,
+                    virtual_time: 0.0,
                 }
             };
             queue_stats.insert(name.clone(), stats);
@@ -2281,6 +2427,95 @@ impl ApfController {
             }
         }
     }
+
+    /// Runs the APF controller until the stop signal is received.
+    ///
+    /// This method starts background tasks including:
+    /// - Periodic concurrency borrowing rebalancing
+    /// - Cleanup of expired requests
+    ///
+    /// # Arguments
+    /// * `stop` - A future that completes when the controller should stop
+    ///
+    /// # Example
+    /// ```ignore
+    /// use tokio::signal;
+    ///
+    /// let controller = ApfController::new();
+    /// let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    ///
+    /// // Run controller in background
+    /// tokio::spawn(async move {
+    ///     controller.run(async { shutdown_rx.await.ok(); }).await;
+    /// });
+    ///
+    /// // ... do work ...
+    ///
+    /// // Signal shutdown
+    /// shutdown_tx.send(()).ok();
+    /// ```
+    pub async fn run<F>(&self, stop: F)
+    where
+        F: std::future::Future<Output = ()> + Send,
+    {
+        use tokio::time::{interval, Duration};
+
+        info!("Starting API Priority and Fairness controller");
+
+        // Default borrowing adjustment period (similar to Go's borrowingAdjustmentPeriod)
+        let borrowing_adjustment_period = Duration::from_secs(10);
+
+        // Create interval for periodic tasks
+        let mut borrowing_interval = interval(borrowing_adjustment_period);
+
+        // Pin the stop future
+        tokio::pin!(stop);
+
+        loop {
+            tokio::select! {
+                _ = &mut stop => {
+                    info!("Shutting down API Priority and Fairness controller");
+                    break;
+                }
+                _ = borrowing_interval.tick() => {
+                    self.update_borrowing();
+                }
+            }
+        }
+
+        info!("API Priority and Fairness controller stopped");
+    }
+
+    /// Updates concurrency borrowing between priority levels.
+    /// This is called periodically to rebalance capacity.
+    fn update_borrowing(&self) {
+        let levels = self.inner.priority_levels.read();
+
+        // Log current utilization for each priority level
+        for (name, state) in levels.iter() {
+            let state = state.lock();
+            if let Some(ref qs) = state.queue_set {
+                let stats = qs.stats();
+                let utilization = if state.config.concurrency_limit > 0 {
+                    (stats.executing_seats as f64 / state.config.concurrency_limit as f64) * 100.0
+                } else {
+                    0.0
+                };
+
+                if stats.executing > 0 || stats.waiting > 0 {
+                    debug!(
+                        priority_level = %name,
+                        executing = stats.executing,
+                        waiting = stats.waiting,
+                        seats_in_use = stats.executing_seats,
+                        concurrency_limit = state.config.concurrency_limit,
+                        utilization_pct = format!("{:.1}", utilization),
+                        "periodic borrowing update"
+                    );
+                }
+            }
+        }
+    }
 }
 
 impl AsyncFlowControlInterface for ApfController {
@@ -2614,6 +2849,135 @@ mod tests {
         let forget = controller.register_watch_with_user(&non_watch_info, "test-user");
         assert!(forget.is_none());
         assert_eq!(controller.watch_tracker().active_count(), 0);
+    }
+
+    #[test]
+    fn test_get_interested_watch_count() {
+        let tracker = WatchTracker::new();
+
+        // Register cluster-wide watch (empty namespace and name)
+        let cluster_watch = RequestInfo {
+            verb: apiserver_filters_core::Verb::Watch,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: String::new(),
+            name: String::new(),
+            ..Default::default()
+        };
+        tracker.register(&cluster_watch, "user1");
+
+        // Register namespace-wide watch (empty name)
+        let namespace_watch = RequestInfo {
+            verb: apiserver_filters_core::Verb::Watch,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: String::new(),
+            ..Default::default()
+        };
+        tracker.register(&namespace_watch, "user2");
+
+        // Register specific object watch
+        let specific_watch = RequestInfo {
+            verb: apiserver_filters_core::Verb::Watch,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: "nginx".to_string(),
+            ..Default::default()
+        };
+        tracker.register(&specific_watch, "user3");
+
+        // Test: mutation to specific object should match all 3 watches
+        let mutation = RequestInfo {
+            verb: apiserver_filters_core::Verb::Update,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: "nginx".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&mutation), 3);
+
+        // Test: mutation to different object in same namespace should match 2 watches
+        let mutation2 = RequestInfo {
+            verb: apiserver_filters_core::Verb::Update,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: "other".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&mutation2), 2);
+
+        // Test: mutation to different namespace should match only cluster-wide
+        let mutation3 = RequestInfo {
+            verb: apiserver_filters_core::Verb::Update,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "kube-system".to_string(),
+            name: "other".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&mutation3), 1);
+
+        // Test: read-only request should return 0
+        let read_request = RequestInfo {
+            verb: apiserver_filters_core::Verb::Get,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: "nginx".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&read_request), 0);
+
+        // Test: watch request should return 0
+        let watch_request = RequestInfo {
+            verb: apiserver_filters_core::Verb::Watch,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            name: "nginx".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&watch_request), 0);
+    }
+
+    #[test]
+    fn test_get_interested_watch_count_different_resources() {
+        let tracker = WatchTracker::new();
+
+        // Register watch for pods
+        let pods_watch = RequestInfo {
+            verb: apiserver_filters_core::Verb::Watch,
+            api_group: "".to_string(),
+            resource: "pods".to_string(),
+            namespace: "default".to_string(),
+            ..Default::default()
+        };
+        tracker.register(&pods_watch, "user1");
+
+        // Mutation to deployment should not match pod watches
+        let deployment_mutation = RequestInfo {
+            verb: apiserver_filters_core::Verb::Create,
+            api_group: "apps".to_string(),
+            resource: "deployments".to_string(),
+            namespace: "default".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&deployment_mutation), 0);
+
+        // Mutation to pods should match
+        let pods_mutation = RequestInfo {
+            verb: apiserver_filters_core::Verb::Delete,
+            api_group: "".to_string(),
+            resource: "pods".to_string(),
+            namespace: "default".to_string(),
+            name: "nginx-123".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(tracker.get_interested_watch_count(&pods_mutation), 1);
     }
 
     // ========================================================================

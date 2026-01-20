@@ -313,6 +313,24 @@ pub struct QueueSetStats {
 
     /// Total seats requested by waiting requests.
     pub waiting_seats: u64,
+
+    /// Number of active (non-empty) queues.
+    pub active_queues: usize,
+
+    /// Current virtual time.
+    pub virtual_time: f64,
+
+    /// Total dispatched requests.
+    pub dispatched: u64,
+
+    /// Total rejected requests.
+    pub rejected: u64,
+
+    /// Total timed out requests.
+    pub timedout: u64,
+
+    /// Total cancelled requests.
+    pub cancelled: u64,
 }
 
 /// A set of queues for a priority level implementing fair queuing.
@@ -343,6 +361,18 @@ pub struct QueueSet {
 
     /// When burst mode was entered (if currently in burst).
     burst_start_time: Mutex<Option<Instant>>,
+
+    /// Total dispatched requests counter.
+    dispatched_count: AtomicU64,
+
+    /// Total rejected requests counter.
+    rejected_count: AtomicU64,
+
+    /// Total timed out requests counter.
+    timedout_count: AtomicU64,
+
+    /// Total cancelled requests counter.
+    cancelled_count: AtomicU64,
 }
 
 impl QueueSet {
@@ -363,6 +393,10 @@ impl QueueSet {
             last_dispatch_time: Mutex::new(None),
             dispatch_notify: Arc::new(tokio::sync::Notify::new()),
             burst_start_time: Mutex::new(None),
+            dispatched_count: AtomicU64::new(0),
+            rejected_count: AtomicU64::new(0),
+            timedout_count: AtomicU64::new(0),
+            cancelled_count: AtomicU64::new(0),
         }
     }
 
@@ -903,19 +937,52 @@ impl QueueSet {
 
         let mut waiting = 0u32;
         let mut waiting_seats = 0u64;
+        let mut active_queues = 0usize;
 
         for queue_mutex in &self.queues {
             let queue = queue_mutex.lock();
-            waiting += queue.len() as u32;
+            let len = queue.len();
+            waiting += len as u32;
             waiting_seats += queue.total_seats();
+            if len > 0 {
+                active_queues += 1;
+            }
         }
+
+        let virtual_time = *self.virtual_time.lock();
 
         QueueSetStats {
             executing,
             waiting,
             executing_seats,
             waiting_seats,
+            active_queues,
+            virtual_time,
+            dispatched: self.dispatched_count.load(Ordering::SeqCst),
+            rejected: self.rejected_count.load(Ordering::SeqCst),
+            timedout: self.timedout_count.load(Ordering::SeqCst),
+            cancelled: self.cancelled_count.load(Ordering::SeqCst),
         }
+    }
+
+    /// Increments the dispatched counter.
+    pub fn record_dispatched(&self) {
+        self.dispatched_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Increments the rejected counter.
+    pub fn record_rejected(&self) {
+        self.rejected_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Increments the timed out counter.
+    pub fn record_timedout(&self) {
+        self.timedout_count.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Increments the cancelled counter.
+    pub fn record_cancelled(&self) {
+        self.cancelled_count.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Returns the total number of waiting requests.

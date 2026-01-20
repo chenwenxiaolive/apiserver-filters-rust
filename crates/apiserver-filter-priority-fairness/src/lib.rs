@@ -5,6 +5,7 @@
 
 mod classification;
 mod controller;
+pub mod debug;
 mod flowcontrol;
 pub mod handler;
 mod metrics;
@@ -21,9 +22,9 @@ pub use controller::{
     ResourceRule, ServiceAccountSubject, SubjectRule, WatchInfo, WatchStats, WatchTracker,
 };
 pub use flowcontrol::{
-    AsyncFlowControlInterface, DroppedRequestsTracker, FlowControlInterface, FlowSchema,
-    ForgetWatchFunc, HandleAsyncResult, InitializationSignal, PriorityLevelConfiguration,
-    RequestDigest, RetryAfterConfig,
+    AsyncFlowControlInterface, DefaultMaxSeatsTracker, DroppedRequestsTracker, FlowControlInterface,
+    FlowSchema, ForgetWatchFunc, HandleAsyncResult, InitializationSignal, MaxSeatsTracker,
+    PriorityLevelConfiguration, RequestDigest, RetryAfterConfig,
 };
 pub use handler::{PriorityAndFairnessConfig, PriorityAndFairnessHandler, PriorityAndFairnessLayer};
 pub use metrics::start_watermark_maintenance;
