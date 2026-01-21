@@ -4,22 +4,27 @@
 //! fine-grained flow control for API server requests.
 
 mod classification;
+mod concurrency_broker;
 mod controller;
 pub mod debug;
+mod flow_schema;
 mod flowcontrol;
 pub mod handler;
 mod metrics;
+mod priority_level;
 mod queue;
 pub mod testing;
 mod validation;
+mod watch_tracker;
 mod watermark;
 mod work_estimate;
 
 pub use classification::PriorityAndFairnessClassification;
-pub use controller::{
-    ApfController, ConcurrencyBroker, ConcurrencyBrokerStats, ConcurrencyLevelStats, ConfigStats,
-    FlowDistinguisher, FlowSchemaConfig, MatchPredicate, PriorityLevelConfig, QueueLevelStats,
-    ResourceRule, ServiceAccountSubject, SubjectRule, WatchInfo, WatchStats, WatchTracker,
+pub use concurrency_broker::{ConcurrencyBroker, ConcurrencyBrokerStats, ConcurrencyLevelStats};
+pub use controller::ApfController;
+pub use flow_schema::{
+    FlowDistinguisher, FlowSchemaConfig, MatchPredicate, ResourceRule, ServiceAccountSubject,
+    SubjectRule,
 };
 pub use flowcontrol::{
     AsyncFlowControlInterface, DefaultMaxSeatsTracker, DroppedRequestsTracker, FlowControlInterface,
@@ -28,8 +33,10 @@ pub use flowcontrol::{
 };
 pub use handler::{PriorityAndFairnessConfig, PriorityAndFairnessHandler, PriorityAndFairnessLayer};
 pub use metrics::start_watermark_maintenance;
+pub use priority_level::{ConfigStats, PriorityLevelConfig, QueueLevelStats};
 pub use queue::{compute_flow_hash, EnqueueError, QueuedRequest, QueueSet, QueueSetConfig, QueueSetStats};
 pub use validation::{Validate, ValidationCollector, ValidationError, ValidationResult};
+pub use watch_tracker::{WatchInfo, WatchStats, WatchTracker};
 pub use work_estimate::{WorkEstimate, WorkEstimatorConfig, DEFAULT_SEATS, MAX_SEATS, BYTES_PER_SEAT};
 
 /// Maximum length for log fields.
