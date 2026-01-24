@@ -679,16 +679,13 @@ impl QueueSet {
             {
                 self.executing.fetch_add(1, Ordering::SeqCst);
 
-                // Track burst mode entry
                 if current + seats > concurrency_limit && self.config.burst_capacity > 0 {
                     let mut burst_start = self.burst_start_time.lock();
                     if burst_start.is_none() {
                         *burst_start = Some(Instant::now());
-                        tracing::debug!(
-                            name = %self.config.name,
-                            seats = current + seats,
-                            limit = concurrency_limit,
-                            "entering burst mode"
+                        log::debug!(
+                            "entering burst mode: name={}, seats={}, limit={}",
+                            self.config.name, current + seats, concurrency_limit
                         );
                     }
                 }
@@ -712,11 +709,9 @@ impl QueueSet {
             if current <= concurrency_limit {
                 let mut burst_start = self.burst_start_time.lock();
                 if burst_start.is_some() {
-                    tracing::debug!(
-                        name = %self.config.name,
-                        seats = current,
-                        limit = concurrency_limit,
-                        "exiting burst mode"
+                    log::debug!(
+                        "exiting burst mode: name={}, seats={}, limit={}",
+                        self.config.name, current, concurrency_limit
                     );
                     *burst_start = None;
                 }
@@ -751,12 +746,9 @@ impl QueueSet {
                 let current = self.executing_seats.load(Ordering::SeqCst);
                 if current + additional > concurrency_limit {
                     // Not enough capacity for the increase
-                    tracing::debug!(
-                        initial = initial_seats,
-                        final_seats = final_seats,
-                        current_executing = current,
-                        limit = concurrency_limit,
-                        "insufficient capacity for seat adjustment"
+                    log::debug!(
+                        "insufficient capacity for seat adjustment: initial={}, final_seats={}, current_executing={}, limit={}",
+                        initial_seats, final_seats, current, concurrency_limit
                     );
                     return false;
                 }
@@ -771,10 +763,9 @@ impl QueueSet {
                     )
                     .is_ok()
                 {
-                    tracing::debug!(
-                        initial = initial_seats,
-                        final_seats = final_seats,
-                        "seats increased during execution"
+                    log::debug!(
+                        "seats increased during execution: initial={}, final_seats={}",
+                        initial_seats, final_seats
                     );
                     return true;
                 }
@@ -784,10 +775,9 @@ impl QueueSet {
             let released = initial_seats - final_seats;
             self.executing_seats.fetch_sub(released, Ordering::SeqCst);
 
-            tracing::debug!(
-                initial = initial_seats,
-                final_seats = final_seats,
-                "seats decreased during execution"
+            log::debug!(
+                "seats decreased during execution: initial={}, final_seats={}",
+                initial_seats, final_seats
             );
 
             // Notify dispatch that capacity is now available
@@ -899,7 +889,7 @@ impl QueueSet {
                     biased;
 
                     _ = stop.recv() => {
-                        tracing::debug!("async dispatch loop stopping");
+                        log::debug!("async dispatch loop stopping");
                         break;
                     }
 
@@ -1014,10 +1004,9 @@ impl QueueSet {
             }
         }
 
-        tracing::debug!(
-            name = %self.config.name,
-            drained_count = requests.len(),
-            "drained all waiting requests"
+        log::debug!(
+            "drained all waiting requests: name={}, drained_count={}",
+            self.config.name, requests.len()
         );
 
         requests
@@ -1106,11 +1095,9 @@ impl QueueSet {
             }
         }
 
-        tracing::debug!(
-            name = %self.config.name,
-            success_count,
-            failed_count = failed.len(),
-            "bulk enqueued existing requests"
+        log::debug!(
+            "bulk enqueued existing requests: name={}, success_count={}, failed_count={}",
+            self.config.name, success_count, failed.len()
         );
 
         (success_count, failed)

@@ -1,8 +1,7 @@
 //! Watermark tracking for concurrent requests.
 
 use parking_lot::Mutex;
-use prometheus::IntGauge;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::Arc;
 
 /// Phase of request processing.
@@ -20,24 +19,37 @@ pub trait ConcurrencyObserver: Send + Sync {
     fn observe(&self, value: f64);
 }
 
-/// Prometheus gauge-based observer.
-/// Reserved for future Prometheus integration.
+/// Simple atomic gauge-based observer.
 #[allow(dead_code)]
-pub struct GaugeObserver {
-    gauge: IntGauge,
+pub struct SimpleGaugeObserver {
+    gauge: AtomicI64,
 }
 
-#[allow(dead_code)]
-impl GaugeObserver {
-    /// Creates a new gauge observer.
-    pub fn new(gauge: IntGauge) -> Self {
-        Self { gauge }
+impl SimpleGaugeObserver {
+    /// Creates a new simple gauge observer.
+    #[allow(dead_code)]
+    pub fn new() -> Self {
+        Self {
+            gauge: AtomicI64::new(0),
+        }
+    }
+
+    /// Gets the current gauge value.
+    #[allow(dead_code)]
+    pub fn get(&self) -> i64 {
+        self.gauge.load(Ordering::Relaxed)
     }
 }
 
-impl ConcurrencyObserver for GaugeObserver {
+impl Default for SimpleGaugeObserver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ConcurrencyObserver for SimpleGaugeObserver {
     fn observe(&self, value: f64) {
-        self.gauge.set(value as i64);
+        self.gauge.store(value as i64, Ordering::Relaxed);
     }
 }
 

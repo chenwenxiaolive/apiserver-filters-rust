@@ -7,20 +7,57 @@ use apiserver_filter_priority_fairness::testing::{
     FakeApfFilter, FakeWatchApfFilter, MockDecision, RequestDigestCapturingFilter,
 };
 use apiserver_filter_priority_fairness::{
-    PriorityAndFairnessConfig, PriorityAndFairnessHandler,
+    PriorityAndFairnessConfig, PriorityAndFairnessHandler, Service,
 };
 use apiserver_filters_core::{RequestInfo, UserInfo, Verb};
 use futures::FutureExt;
 use http::{Request, Response, StatusCode};
-use http_body_util::Empty;
 use parking_lot::Mutex;
+use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tower::Service;
 
 /// Type alias for our test body type.
-type TestBody = Empty<bytes::Bytes>;
+type TestBody = hyper::Body;
+
+// ============================================================================
+// Custom service_fn implementation to replace service_fn
+// ============================================================================
+
+/// A service created from a closure.
+#[derive(Clone)]
+struct ServiceFn<F> {
+    f: F,
+}
+
+impl<F, Req, Res, Err, Fut> Service<Req> for ServiceFn<F>
+where
+    F: FnMut(Req) -> Fut,
+    Fut: Future<Output = Result<Res, Err>> + Send,
+{
+    type Response = Res;
+    type Error = Err;
+    type Future = Fut;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, req: Req) -> Self::Future {
+        (self.f)(req)
+    }
+}
+
+/// Creates a Service from a closure.
+fn service_fn<F, Req, Res, Err, Fut>(f: F) -> ServiceFn<F>
+where
+    F: FnMut(Req) -> Fut,
+    Fut: Future<Output = Result<Res, Err>> + Send,
+{
+    ServiceFn { f }
+}
 
 // Test utilities
 
@@ -38,7 +75,7 @@ fn create_test_request(path: &str, verb: Verb) -> Request<TestBody> {
     Request::builder()
         .method(method)
         .uri(format!("http://localhost{}", path))
-        .body(TestBody::new())
+        .body(hyper::Body::empty())
         .unwrap()
 }
 
@@ -52,14 +89,14 @@ async fn test_apf_skip_long_running_request() {
     let executed_clone = Arc::clone(&executed);
 
     // Create a simple inner service that marks execution
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -106,14 +143,14 @@ async fn test_apf_reject_request() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -157,14 +194,14 @@ async fn test_apf_exempt_request() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -221,14 +258,14 @@ async fn test_apf_execute_request() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -282,14 +319,14 @@ async fn test_apf_execute_multiple_requests() {
         let handle = tokio::spawn(async move {
             let executed_count_clone = Arc::clone(&executed_count);
 
-            let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+            let inner_service = service_fn(move |_req: Request<TestBody>| {
                 let executed_count = Arc::clone(&executed_count_clone);
                 async move {
                     executed_count.fetch_add(1, Ordering::Relaxed);
                     Ok::<_, std::convert::Infallible>(
                         Response::builder()
                             .status(StatusCode::OK)
-                            .body(TestBody::new())
+                            .body(hyper::Body::empty())
                             .unwrap(),
                     )
                 }
@@ -355,14 +392,14 @@ async fn test_apf_cancel_wait_request() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -407,14 +444,14 @@ async fn test_apf_watch_request_with_capacity() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -460,14 +497,14 @@ async fn test_apf_reject_watch_request_capacity() {
     let executed = Arc::new(Mutex::new(false));
     let executed_clone = Arc::clone(&executed);
 
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let executed = Arc::clone(&executed_clone);
         async move {
             *executed.lock() = true;
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -512,11 +549,11 @@ async fn test_apf_reject_watch_request_capacity() {
 async fn test_apf_with_request_digest() {
     let filter = Arc::new(RequestDigestCapturingFilter::new());
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -564,11 +601,11 @@ async fn test_apf_with_request_digest() {
 async fn test_apf_response_headers() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -629,11 +666,11 @@ async fn test_apf_response_headers() {
 async fn test_apf_retry_after_header() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::Reject));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -671,11 +708,11 @@ async fn test_apf_retry_after_header() {
 async fn test_apf_missing_request_info() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -705,11 +742,11 @@ async fn test_apf_missing_request_info() {
 async fn test_apf_missing_user_info() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -821,14 +858,14 @@ async fn test_apf_execute_watch_requests_with_initialization_signal() {
         let handle = tokio::spawn(async move {
             let executed_count_clone = Arc::clone(&executed_count);
 
-            let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+            let inner_service = service_fn(move |_req: Request<TestBody>| {
                 let executed_count = Arc::clone(&executed_count_clone);
                 async move {
                     executed_count.fetch_add(1, Ordering::Relaxed);
                     Ok::<_, std::convert::Infallible>(
                         Response::builder()
                             .status(StatusCode::OK)
-                            .body(TestBody::new())
+                            .body(hyper::Body::empty())
                             .unwrap(),
                     )
                 }
@@ -889,13 +926,13 @@ async fn test_apf_watch_panic() {
     let filter = Arc::new(FakeWatchApfFilter::new(1));
 
     // Inner service that panics
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         panic!("test panic during execution");
         #[allow(unreachable_code)]
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -937,11 +974,11 @@ async fn test_apf_watch_handle_pre_execute_panic() {
     filter.pre_execute_panic = true;
     let filter = Arc::new(filter);
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -982,11 +1019,11 @@ async fn test_apf_watch_handle_post_execute_panic() {
     filter.post_execute_panic = true;
     let filter = Arc::new(filter);
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -1037,7 +1074,7 @@ async fn test_context_closes_on_request_processed() {
     let cleanup_tx = Arc::new(Mutex::new(Some(cleanup_tx)));
 
     let cleanup_tx_clone = Arc::clone(&cleanup_tx);
-    let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+    let inner_service = service_fn(move |_req: Request<TestBody>| {
         let cleanup_tx = Arc::clone(&cleanup_tx_clone);
         async move {
             // Simulate request processing
@@ -1048,7 +1085,7 @@ async fn test_context_closes_on_request_processed() {
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         }
@@ -1100,13 +1137,13 @@ async fn test_apf_recovery_after_panic() {
     // First request: causes panic
     {
         let filter = Arc::clone(&filter);
-        let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+        let inner_service = service_fn(|_req: Request<TestBody>| async move {
             panic!("designed panic");
             #[allow(unreachable_code)]
             Ok::<_, std::convert::Infallible>(
                 Response::builder()
                     .status(StatusCode::OK)
-                    .body(TestBody::new())
+                    .body(hyper::Body::empty())
                     .unwrap(),
             )
         });
@@ -1142,14 +1179,14 @@ async fn test_apf_recovery_after_panic() {
         let executed = Arc::new(Mutex::new(false));
         let executed_clone = Arc::clone(&executed);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed = Arc::clone(&executed_clone);
             async move {
                 *executed.lock() = true;
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1199,7 +1236,7 @@ async fn test_apf_concurrent_with_panic() {
         let handle = tokio::spawn(async move {
             let success_count_clone = Arc::clone(&success_count);
 
-            let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+            let inner_service = service_fn(move |_req: Request<TestBody>| {
                 let success_count = Arc::clone(&success_count_clone);
                 async move {
                     if should_panic {
@@ -1209,7 +1246,7 @@ async fn test_apf_concurrent_with_panic() {
                     Ok::<_, std::convert::Infallible>(
                         Response::builder()
                             .status(StatusCode::OK)
-                            .body(TestBody::new())
+                            .body(hyper::Body::empty())
                             .unwrap(),
                     )
                 }
@@ -1297,7 +1334,7 @@ async fn test_apf_queue_concurrency_limit() {
             let current_concurrent_clone = Arc::clone(&current_concurrent);
             let max_concurrent_clone = Arc::clone(&max_concurrent);
 
-            let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+            let inner_service = service_fn(move |_req: Request<TestBody>| {
                 let current_concurrent = Arc::clone(&current_concurrent_clone);
                 let max_concurrent = Arc::clone(&max_concurrent_clone);
                 async move {
@@ -1316,7 +1353,7 @@ async fn test_apf_queue_concurrency_limit() {
                     Ok::<_, std::convert::Infallible>(
                         Response::builder()
                             .status(StatusCode::OK)
-                            .body(TestBody::new())
+                            .body(hyper::Body::empty())
                             .unwrap(),
                     )
                 }
@@ -1374,11 +1411,11 @@ async fn test_apf_queue_concurrency_limit() {
 async fn test_apf_mutating_request() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -1405,7 +1442,7 @@ async fn test_apf_mutating_request() {
     let req = Request::builder()
         .method(http::Method::POST)
         .uri("http://localhost/api/v1/namespaces/default/pods")
-        .body(TestBody::new())
+        .body(hyper::Body::empty())
         .unwrap();
 
     let result = handler.call(req).await;
@@ -1420,11 +1457,11 @@ async fn test_apf_mutating_request() {
 async fn test_apf_delete_request() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -1451,7 +1488,7 @@ async fn test_apf_delete_request() {
     let req = Request::builder()
         .method(http::Method::DELETE)
         .uri("http://localhost/api/v1/namespaces/default/pods/my-pod")
-        .body(TestBody::new())
+        .body(hyper::Body::empty())
         .unwrap();
 
     let result = handler.call(req).await;
@@ -1466,11 +1503,11 @@ async fn test_apf_delete_request() {
 async fn test_apf_list_request() {
     let filter = Arc::new(FakeApfFilter::new(MockDecision::NoQueuingExecute));
 
-    let inner_service = tower::service_fn(|_req: Request<TestBody>| async move {
+    let inner_service = service_fn(|_req: Request<TestBody>| async move {
         Ok::<_, std::convert::Infallible>(
             Response::builder()
                 .status(StatusCode::OK)
-                .body(TestBody::new())
+                .body(hyper::Body::empty())
                 .unwrap(),
         )
     });
@@ -1525,14 +1562,14 @@ mod apf_controller_tests {
         let executed = Arc::new(Mutex::new(false));
         let executed_clone = Arc::clone(&executed);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed = Arc::clone(&executed_clone);
             async move {
                 *executed.lock() = true;
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1582,14 +1619,14 @@ mod apf_controller_tests {
 
         // Run a single request to verify it works
         let executed_count_clone = Arc::clone(&executed_count);
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed_count = Arc::clone(&executed_count_clone);
             async move {
                 executed_count.fetch_add(1, Ordering::Relaxed);
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1641,14 +1678,14 @@ mod apf_controller_tests {
         let executed = Arc::new(Mutex::new(false));
         let executed_clone = Arc::clone(&executed);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed = Arc::clone(&executed_clone);
             async move {
                 *executed.lock() = true;
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1700,14 +1737,14 @@ mod apf_controller_tests {
         let executed_count = Arc::new(AtomicU32::new(0));
         let executed_count_clone = Arc::clone(&executed_count);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed_count = Arc::clone(&executed_count_clone);
             async move {
                 executed_count.fetch_add(1, Ordering::Relaxed);
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1751,14 +1788,14 @@ mod apf_controller_tests {
         let executed = Arc::new(Mutex::new(false));
         let executed_clone = Arc::clone(&executed);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed = Arc::clone(&executed_clone);
             async move {
                 *executed.lock() = true;
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }
@@ -1799,14 +1836,14 @@ mod apf_controller_tests {
         let executed = Arc::new(Mutex::new(false));
         let executed_clone = Arc::clone(&executed);
 
-        let inner_service = tower::service_fn(move |_req: Request<TestBody>| {
+        let inner_service = service_fn(move |_req: Request<TestBody>| {
             let executed = Arc::clone(&executed_clone);
             async move {
                 *executed.lock() = true;
                 Ok::<_, std::convert::Infallible>(
                     Response::builder()
                         .status(StatusCode::OK)
-                        .body(TestBody::new())
+                        .body(hyper::Body::empty())
                         .unwrap(),
                 )
             }

@@ -10,22 +10,16 @@ apiserver-filters-core = { path = "../apiserver-filters-core" }
 
 serde = { workspace = true }
 http = { workspace = true }
-http-body = { workspace = true }
-http-body-util = { workspace = true }
 hyper = { workspace = true }
-tower = { workspace = true }
-tower-service = { workspace = true }
 
 tokio = { workspace = true }
 parking_lot = { workspace = true }
 once_cell = { workspace = true }
 
-tracing = { workspace = true }
-prometheus = { workspace = true }
+log = { workspace = true }
 thiserror = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
-tokio-test = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }

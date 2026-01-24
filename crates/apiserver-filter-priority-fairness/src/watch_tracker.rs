@@ -8,7 +8,7 @@ use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use tracing::{debug, warn};
+use log::{debug, warn};
 
 /// Information about an active watch request.
 #[derive(Debug, Clone)]
@@ -91,9 +91,8 @@ impl WatchTracker {
         // Check capacity if limited
         if self.max_watches > 0 && watches.len() as u64 >= self.max_watches {
             warn!(
-                current = watches.len(),
-                max = self.max_watches,
-                "watch capacity exceeded"
+                "watch capacity exceeded: current={}, max={}",
+                watches.len(), self.max_watches
             );
             return None;
         }
@@ -125,12 +124,8 @@ impl WatchTracker {
         *watch_count.entry(identifier).or_insert(0) += 1;
 
         debug!(
-            watch_id = id,
-            resource = %request_info.resource,
-            namespace = %request_info.namespace,
-            username = %username,
-            total_watches = watches.len(),
-            "watch registered"
+            "watch registered: id={}, resource={}, namespace={}, username={}, total={}",
+            id, request_info.resource, request_info.namespace, username, watches.len()
         );
 
         Some(id)
@@ -159,11 +154,8 @@ impl WatchTracker {
             }
 
             debug!(
-                watch_id = id,
-                resource = %info.resource,
-                duration_ms = duration.as_millis(),
-                remaining_watches = watches.len(),
-                "watch unregistered"
+                "watch unregistered: id={}, resource={}, duration_ms={}, remaining={}",
+                id, info.resource, duration.as_millis(), watches.len()
             );
         }
     }

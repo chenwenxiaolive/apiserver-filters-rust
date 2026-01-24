@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
-use tracing::{debug, info, warn};
+use log::{debug, info, warn};
 
 /// State for a priority level including its queue set.
 struct PriorityLevelState {
@@ -131,14 +131,14 @@ impl ApfController {
         let mut levels = self.inner.priority_levels.write();
         let state = PriorityLevelState::new(config.clone());
         levels.insert(config.name.clone(), Arc::new(Mutex::new(state)));
-        info!(priority_level = %config.name, "priority level added");
+        info!("priority level added: {}", config.name);
     }
 
     /// Adds a flow schema configuration.
     pub fn add_flow_schema(&self, config: FlowSchemaConfig) {
         let mut schemas = self.inner.flow_schemas.write();
         schemas.push(config.clone());
-        info!(flow_schema = %config.name, "flow schema added");
+        info!("flow schema added: {}", config.name);
     }
 
     // ========================================================================
@@ -217,14 +217,11 @@ impl ApfController {
 
         if is_update {
             info!(
-                priority_level = %name,
-                drained = drained_count,
-                reenqueued = reenqueued_count,
-                rejected = rejected_count,
-                "priority level updated with lossless migration"
+                "priority level updated with lossless migration: {} (drained={}, reenqueued={}, rejected={})",
+                name, drained_count, reenqueued_count, rejected_count
             );
         } else {
-            info!(priority_level = %name, "priority level created");
+            info!("priority level created: {}", name);
         }
     }
 
@@ -248,14 +245,10 @@ impl ApfController {
                 0
             };
 
-            info!(
-                priority_level = %name,
-                rejected = rejected_count,
-                "priority level removed"
-            );
+            info!("priority level removed: {} (rejected={})", name, rejected_count);
             true
         } else {
-            warn!(priority_level = %name, "attempted to remove non-existent priority level");
+            warn!("attempted to remove non-existent priority level: {}", name);
             false
         }
     }
@@ -267,10 +260,10 @@ impl ApfController {
 
         if let Some(existing) = schemas.iter_mut().find(|s| s.name == name) {
             *existing = config;
-            info!(flow_schema = %name, "flow schema updated");
+            info!("flow schema updated: {}", name);
         } else {
             schemas.push(config);
-            info!(flow_schema = %name, "flow schema created");
+            info!("flow schema created: {}", name);
         }
     }
 
@@ -282,9 +275,9 @@ impl ApfController {
         let removed = schemas.len() < len_before;
 
         if removed {
-            info!(flow_schema = %name, "flow schema removed");
+            info!("flow schema removed: {}", name);
         } else {
-            warn!(flow_schema = %name, "attempted to remove non-existent flow schema");
+            warn!("attempted to remove non-existent flow schema: {}", name);
         }
         removed
     }
@@ -317,7 +310,7 @@ impl ApfController {
     pub fn set_flow_schemas(&self, new_schemas: Vec<FlowSchemaConfig>) {
         let mut schemas = self.inner.flow_schemas.write();
         *schemas = new_schemas;
-        info!(count = schemas.len(), "flow schemas replaced");
+        info!("flow schemas replaced: count={}", schemas.len());
     }
 
     /// Returns statistics about the current configuration.
@@ -491,10 +484,8 @@ impl ApfController {
                         let _ = tx.send(false);
                     }
                     warn!(
-                        priority_level = %name,
-                        username = %req.digest.user.username,
-                        wait_duration_ms = %req.wait_duration().as_millis(),
-                        "request expired in queue"
+                        "request expired in queue: priority_level={}, username={}, wait_duration_ms={}",
+                        name, req.digest.user.username, req.wait_duration().as_millis()
                     );
                 }
             }
@@ -543,19 +534,14 @@ impl ApfController {
                                     let _ = tx.send(false);
                                 }
                                 warn!(
-                                    priority_level = %name,
-                                    username = %req.digest.user.username,
-                                    wait_duration_ms = %req.wait_duration().as_millis(),
-                                    "request expired in queue"
+                                    "request expired in queue: priority_level={}, username={}, wait_duration_ms={}",
+                                    name, req.digest.user.username, req.wait_duration().as_millis()
                                 );
                                 total_expired += 1;
                             }
                         }
                         if total_expired > 0 {
-                            debug!(
-                                expired_count = total_expired,
-                                "cleaned up expired requests"
-                            );
+                            debug!("cleaned up expired requests: expired_count={}", total_expired);
                         }
                     }
                 }
@@ -575,7 +561,7 @@ impl ApfController {
             let state = level_state.lock();
             if let Some(ref qs) = state.queue_set {
                 let handle = qs.start_async_dispatch(stop.subscribe());
-                debug!(priority_level = %name, "started async dispatch task");
+                debug!("started async dispatch task: priority_level={}", name);
                 handles.push(handle);
             }
         }
@@ -594,10 +580,7 @@ impl ApfController {
     {
         let mut handles = self.start_async_dispatch_tasks(stop);
         handles.push(self.start_expiration_cleanup(cleanup_interval, stop.subscribe()));
-        info!(
-            task_count = handles.len(),
-            "started APF background tasks"
-        );
+        info!("started APF background tasks: task_count={}", handles.len());
         handles
     }
 
@@ -650,10 +633,8 @@ impl ApfController {
         note_fn(&fs, &pl, &digest.user.username);
 
         debug!(
-            flow_schema = %flow_schema.name,
-            priority_level = %priority_level.name,
-            username = %digest.user.username,
-            "request classified"
+            "request classified: flow_schema={}, priority_level={}, username={}",
+            flow_schema.name, priority_level.name, digest.user.username
         );
 
         // Step 2: Get work estimate
@@ -667,10 +648,7 @@ impl ApfController {
 
         // Step 3: Handle exempt priority levels (no queuing)
         if priority_level.exempt {
-            debug!(
-                priority_level = %priority_level.name,
-                "exempt priority level, executing immediately"
-            );
+            debug!("exempt priority level, executing immediately: priority_level={}", priority_level.name);
             execute();
             return true;
         }
@@ -681,10 +659,7 @@ impl ApfController {
             match levels.get(&priority_level.name) {
                 Some(state) => Arc::clone(state),
                 None => {
-                    warn!(
-                        priority_level = %priority_level.name,
-                        "priority level not found, rejecting"
-                    );
+                    warn!("priority level not found, rejecting: priority_level={}", priority_level.name);
                     return false;
                 }
             }
@@ -744,9 +719,8 @@ impl ApfController {
                 metrics::update_executing_count(&priority_level.name, &flow_schema.name, 1);
 
                 debug!(
-                    priority_level = %priority_level.name,
-                    seats = %work_estimate.initial_seats,
-                    "executing immediately without queuing"
+                    "executing immediately without queuing: priority_level={}, seats={}",
+                    priority_level.name, work_estimate.initial_seats
                 );
 
                 execute();
@@ -773,9 +747,8 @@ impl ApfController {
 
             EnqueueOutcome::Failed => {
                 warn!(
-                    priority_level = %priority_level.name,
-                    flow_schema = %flow_schema.name,
-                    "queue full, rejecting request"
+                    "queue full, rejecting request: priority_level={}, flow_schema={}",
+                    priority_level.name, flow_schema.name
                 );
                 metrics::record_dropped_request(
                     &digest.request_info.verb.to_string(),
@@ -791,9 +764,8 @@ impl ApfController {
                 queue_note_fn(true);
 
                 debug!(
-                    priority_level = %priority_level.name,
-                    flow_schema = %flow_schema.name,
-                    "request enqueued, waiting for dispatch"
+                    "request enqueued, waiting for dispatch: priority_level={}, flow_schema={}",
+                    priority_level.name, flow_schema.name
                 );
 
                 {
@@ -820,9 +792,8 @@ impl ApfController {
 
                 if !should_execute {
                     info!(
-                        priority_level = %priority_level.name,
-                        wait_duration_ms = %queue_wait_duration.as_millis(),
-                        "request rejected after waiting in queue"
+                        "request rejected after waiting in queue: priority_level={}, wait_duration_ms={}",
+                        priority_level.name, queue_wait_duration.as_millis()
                     );
                     metrics::record_rejected_request(
                         &priority_level.name,
@@ -835,9 +806,8 @@ impl ApfController {
                 metrics::update_executing_count(&priority_level.name, &flow_schema.name, 1);
 
                 debug!(
-                    priority_level = %priority_level.name,
-                    wait_duration_ms = %queue_wait_duration.as_millis(),
-                    "request dispatched from queue"
+                    "request dispatched from queue: priority_level={}, wait_duration_ms={}",
+                    priority_level.name, queue_wait_duration.as_millis()
                 );
 
                 let exec_start = Instant::now();
@@ -916,11 +886,8 @@ impl ApfController {
                 };
 
                 debug!(
-                    priority_level = %name,
-                    executing = stats.executing,
-                    waiting = stats.waiting,
-                    utilization = %format!("{:.1}%", utilization * 100.0),
-                    "borrowing update"
+                    "borrowing update: priority_level={}, executing={}, waiting={}, utilization={:.1}%",
+                    name, stats.executing, stats.waiting, utilization * 100.0
                 );
             }
         }
@@ -979,10 +946,8 @@ impl FlowControlInterface for ApfController {
         note_fn(&fs, &pl, &digest.user.username);
 
         debug!(
-            flow_schema = %flow_schema.name,
-            priority_level = %priority_level.name,
-            username = %digest.user.username,
-            "request classified"
+            "request classified: flow_schema={}, priority_level={}, username={}",
+            flow_schema.name, priority_level.name, digest.user.username
         );
 
         // Step 2: Get work estimate
@@ -996,10 +961,7 @@ impl FlowControlInterface for ApfController {
 
         // Step 3: Handle exempt priority levels (no queuing)
         if priority_level.exempt {
-            debug!(
-                priority_level = %priority_level.name,
-                "exempt priority level, executing immediately"
-            );
+            debug!("exempt priority level, executing immediately: priority_level={}", priority_level.name);
             execute();
             return true;
         }
@@ -1010,8 +972,8 @@ impl FlowControlInterface for ApfController {
             Some(state) => Arc::clone(state),
             None => {
                 warn!(
-                    priority_level = %priority_level.name,
-                    "priority level not found, rejecting"
+                    "priority level {} not found, rejecting",
+                    priority_level.name
                 );
                 return false;
             }
@@ -1037,9 +999,8 @@ impl FlowControlInterface for ApfController {
             metrics::update_executing_count(&priority_level.name, &flow_schema.name, 1);
 
             debug!(
-                priority_level = %priority_level.name,
-                seats = %work_estimate.initial_seats,
-                "executing immediately without queuing"
+                "executing immediately without queuing: priority_level={}, seats={}",
+                priority_level.name, work_estimate.initial_seats
             );
 
             execute();
@@ -1083,9 +1044,8 @@ impl FlowControlInterface for ApfController {
             Ok(result) => result,
             Err(EnqueueError::QueueFull) => {
                 warn!(
-                    priority_level = %priority_level.name,
-                    flow_schema = %flow_schema.name,
-                    "queue full, rejecting request"
+                    "queue full, rejecting request: priority_level={}, flow_schema={}",
+                    priority_level.name, flow_schema.name
                 );
                 metrics::record_dropped_request(
                     &digest.request_info.verb.to_string(),
@@ -1103,9 +1063,8 @@ impl FlowControlInterface for ApfController {
         queue_note_fn(true);
 
         debug!(
-            priority_level = %priority_level.name,
-            flow_schema = %flow_schema.name,
-            "request enqueued, waiting for dispatch"
+            "request enqueued, waiting for dispatch: priority_level={}, flow_schema={}",
+            priority_level.name, flow_schema.name
         );
 
         {
@@ -1133,9 +1092,8 @@ impl FlowControlInterface for ApfController {
 
         if !should_execute {
             info!(
-                priority_level = %priority_level.name,
-                wait_duration_ms = %queue_wait_duration.as_millis(),
-                "request rejected after waiting in queue"
+                "request rejected after waiting in queue: priority_level={}, wait_duration_ms={}",
+                priority_level.name, queue_wait_duration.as_millis()
             );
             metrics::record_rejected_request(
                 &priority_level.name,
@@ -1148,9 +1106,8 @@ impl FlowControlInterface for ApfController {
         metrics::update_executing_count(&priority_level.name, &flow_schema.name, 1);
 
         debug!(
-            priority_level = %priority_level.name,
-            wait_duration_ms = %queue_wait_duration.as_millis(),
-            "request dispatched from queue"
+            "request dispatched from queue: priority_level={}, wait_duration_ms={}",
+            priority_level.name, queue_wait_duration.as_millis()
         );
 
         let exec_start = Instant::now();

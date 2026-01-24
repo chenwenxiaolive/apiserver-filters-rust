@@ -31,7 +31,7 @@ pub use flowcontrol::{
     FlowSchema, ForgetWatchFunc, HandleAsyncResult, InitializationSignal, MaxSeatsTracker,
     PriorityLevelConfiguration, RequestDigest, RetryAfterConfig,
 };
-pub use handler::{PriorityAndFairnessConfig, PriorityAndFairnessHandler, PriorityAndFairnessLayer};
+pub use handler::{PriorityAndFairnessConfig, PriorityAndFairnessHandler, PriorityAndFairnessLayer, Service, Layer};
 pub use metrics::start_watermark_maintenance;
 pub use priority_level::{ConfigStats, PriorityLevelConfig, QueueLevelStats};
 pub use queue::{compute_flow_hash, EnqueueError, QueuedRequest, QueueSet, QueueSetConfig, QueueSetStats};

@@ -11,12 +11,12 @@ use crate::metrics::{
 };
 use crate::watermark::{MUTATING_EXECUTING, MUTATING_WAITING, READ_ONLY_EXECUTING, READ_ONLY_WAITING};
 use crate::work_estimate::WorkEstimate;
-use crate::{truncate_log_field, HEADER_MATCHED_FLOW_SCHEMA_UID, HEADER_MATCHED_PRIORITY_LEVEL_UID};
+use crate::{HEADER_MATCHED_FLOW_SCHEMA_UID, HEADER_MATCHED_PRIORITY_LEVEL_UID};
 
 use apiserver_filters_core::{RequestInfo, UserInfo};
 use http::header::HeaderValue;
 use http::{Request, Response, StatusCode};
-use http_body::Body;
+use hyper::body::HttpBody;
 use parking_lot::Mutex;
 use std::future::Future;
 use std::pin::Pin;
@@ -24,7 +24,37 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tower::{Layer, Service};
+
+// ============================================================================
+// Custom Service/Layer traits to replace tower
+// ============================================================================
+
+/// A trait representing an asynchronous service.
+/// This is a simplified version of tower::Service.
+pub trait Service<Request> {
+    /// The response type returned by the service.
+    type Response;
+    /// The error type returned by the service.
+    type Error;
+    /// The future response value.
+    type Future: Future<Output = Result<Self::Response, Self::Error>> + Send;
+
+    /// Returns `Poll::Ready(Ok(()))` when the service is able to process requests.
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>>;
+
+    /// Process the request and return the response asynchronously.
+    fn call(&mut self, req: Request) -> Self::Future;
+}
+
+/// A trait for producing middleware that wraps services.
+/// This is a simplified version of tower::Layer.
+pub trait Layer<S> {
+    /// The wrapped service type.
+    type Service;
+
+    /// Wrap the given service with the middleware.
+    fn layer(&self, inner: S) -> Self::Service;
+}
 
 /// Type alias for long-running request check function.
 pub type LongRunningRequestCheck<ReqBody> =
@@ -110,8 +140,8 @@ where
     S: Service<Request<ReqBody>, Response = Response<ResBody>> + Clone + Send + 'static,
     S::Future: Send,
     S::Error: Send,
-    ReqBody: Body + Send + 'static,
-    ResBody: Body + Default + Send + 'static,
+    ReqBody: HttpBody + Send + 'static,
+    ResBody: HttpBody + Default + Send + 'static,
 {
     type Response = Response<ResBody>;
     type Error = S::Error;
@@ -143,8 +173,8 @@ where
     S: Service<Request<ReqBody>, Response = Response<ResBody>> + Clone + Send + 'static,
     S::Future: Send,
     S::Error: Send,
-    ReqBody: Body + Send + 'static,
-    ResBody: Body + Default + Send + 'static,
+    ReqBody: HttpBody + Send + 'static,
+    ResBody: HttpBody + Default + Send + 'static,
 {
     // Record request arrival time for deadline calculation
     let req_arrived_at = Instant::now();
@@ -176,13 +206,11 @@ where
     let method = req.method().to_string();
     let uri = req.uri().to_string();
 
-    // Skip tracking long-running non-watch requests
     if let Some(ref check) = config.long_running_request_check {
         if check(&req, &request_info) && !is_watch_request {
-            tracing::debug!(
-                request_info = ?request_info,
-                user = ?user.username,
-                "serving as long-running request"
+            log::debug!(
+                "serving as long-running request: request_info={:?}, user={}",
+                request_info, user.username
             );
             return inner.call(req).await;
         }
@@ -221,15 +249,12 @@ where
             &pl.uid,
         ));
 
-        tracing::debug!(
-            priority_level = %truncate_log_field(&pl.name),
-            flow_schema = %truncate_log_field(&fs.name),
-            "request classified"
+        log::debug!(
+            "request classified: priority_level={}, flow_schema={}",
+            crate::truncate_log_field(&pl.name), crate::truncate_log_field(&fs.name)
         );
     });
 
-    // Work estimator - called by flow control after classification to get work estimate.
-    // The estimator closure captures the pre-computed estimate and classification info.
     let classification_for_work = Arc::clone(&classification);
     let work_estimator: WorkEstimatorFn = Arc::new(move || {
         let class = classification_for_work.lock();
@@ -237,7 +262,7 @@ where
             observe_work_estimated_seats(&c.priority_level_name, &c.flow_schema_name, base_estimate.max_seats());
             base_estimate
         } else {
-            tracing::error!("work estimator invoked before classification");
+            log::error!("work estimator invoked before classification");
             base_estimate
         }
     });
@@ -323,10 +348,9 @@ where
             Some(forget_fn) => forget_fn,
             None => {
                 // Watch capacity exceeded - reject immediately
-                tracing::warn!(
-                    resource = %request_info.resource,
-                    namespace = %request_info.namespace,
-                    "watch request rejected: capacity exceeded"
+                log::warn!(
+                    "watch request rejected: capacity exceeded, resource={}, namespace={}",
+                    request_info.resource, request_info.namespace
                 );
                 record_dropped_request(&method, &uri, "apiserver", is_mutating);
                 record_request_termination(&method, &uri, "apiserver", 429);
@@ -441,19 +465,15 @@ where
 }
 
 /// Create an error response.
-fn error_response<B: Body + Default>(status: StatusCode, message: &str) -> Response<B> {
-    tracing::error!(
-        status = %status.as_u16(),
-        message = %message,
-        "error response"
-    );
+fn error_response<B: HttpBody + Default>(status: StatusCode, message: &str) -> Response<B> {
+    log::error!("error response: status={}, message={}", status.as_u16(), message);
     let mut response = Response::new(B::default());
     *response.status_mut() = status;
     response
 }
 
 /// Create a 429 Too Many Requests response.
-fn too_many_requests_response<B: Body + Default>(retry_after: u32) -> Response<B> {
+fn too_many_requests_response<B: HttpBody + Default>(retry_after: u32) -> Response<B> {
     let mut response = Response::new(B::default());
     *response.status_mut() = StatusCode::TOO_MANY_REQUESTS;
     if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
