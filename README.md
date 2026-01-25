@@ -15,7 +15,7 @@ This project implements the [Kubernetes API Priority and Fairness](https://kuber
 - **Work Estimation**: Estimate request costs based on object count, content length, and watch status
 - **Concurrency Borrowing**: Priority levels can borrow unused capacity from other levels
 - **Lossless Configuration Updates**: Update priority level configurations without losing queued requests
-- **Prometheus Metrics**: Comprehensive metrics for monitoring APF behavior
+- **Metrics**: Simple atomic counter-based metrics for monitoring APF behavior
 
 ### Implementation Status
 
