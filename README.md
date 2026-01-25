@@ -50,7 +50,7 @@ This project implements the [Kubernetes API Priority and Fairness](https://kuber
 
 **Code Statistics:**
 - Production code: ~8,000 lines
-- Test coverage: 117 tests (83 unit + 34 integration)
+- Test coverage: 109 tests (75 unit + 34 integration)
 - Zero clippy warnings
 
 ## Crates
