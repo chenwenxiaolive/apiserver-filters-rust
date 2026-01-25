@@ -246,7 +246,7 @@ MatchPredicate::any()
 
 ## Metrics
 
-The following Prometheus metrics are available:
+The following metrics are available (using simple atomic counters):
 
 | Metric | Type | Description |
 |--------|------|-------------|
