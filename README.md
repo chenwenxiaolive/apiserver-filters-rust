@@ -303,6 +303,21 @@ This Rust implementation is based on the Kubernetes API Priority and Fairness sy
 | Debug dump endpoints | `DebugDumper` trait | `debug.rs` |
 | Async handle (non-blocking) | `AsyncFlowControlInterface::handle_async()` | `flowcontrol.rs` |
 
+## Dependencies
+
+This project uses only company-approved dependencies:
+
+- **tokio** (=1.39.2) - Async runtime
+- **hyper** (=0.14.30) - HTTP library
+- **http** (0.2.12) - HTTP types
+- **serde** (1.0.209) - Serialization
+- **log** (0.4.22) - Logging facade
+- **parking_lot** (0.12.3) - Synchronization primitives
+- **once_cell** (1.19.0) - Lazy initialization
+- **thiserror** (1.0.63) - Error handling
+- **regex** (1.10.6) - Regular expressions
+- **chrono** (0.4.38) - Date/time handling
+
 ## License
 
 Apache-2.0
