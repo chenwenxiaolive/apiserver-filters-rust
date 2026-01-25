@@ -30,7 +30,7 @@ This project implements the [Kubernetes API Priority and Fairness](https://kuber
 | Work Estimation | ✅ | Content-length and verb-based estimation |
 | Concurrency Borrowing | ✅ | Assured shares with excess capacity sharing |
 | Lossless Config Updates | ✅ | Drain and re-enqueue without request loss |
-| Prometheus Metrics | ✅ | 11 metrics covering all request paths |
+| Prometheus Metrics | ✅ | Simple atomic counters for all request paths |
 | Watch Request Handling | ✅ | Capacity limits with initialization signals |
 | Request Deadlines | ✅ | Configurable wait limits |
 | Response Headers | ✅ | Classification info injection |
